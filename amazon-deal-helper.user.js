@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amazon Deal Helper
 // @namespace    https://github.com/4scienceherm
-// @version      1.3.0
+// @version      1.3.1
 // @description  Adds per-each / per-ounce unit prices where Amazon has none. On Amazon product pages, shows CamelCamelCamel lowest/highest price next to the price with a verdict (same data the Camelizer extension uses). On search pages, hides Sponsored results.
 // @author       Hermes
 // @match        *://www.amazon.com/*
@@ -142,28 +142,79 @@
     return /30-day low price|lowest price in (the )?(last )?30 days|lowest price in 30 days/i.test(t);
   }
 
-  // 1-year chart, fetched through the userscript manager and embedded as a data URL (Amazon's CSP can block 3rd-party images).
-  function loadChart(asin, img) {
-    const key = 'chart1y_' + asin;
+  // Chart images are fetched through the userscript manager and embedded as data URLs (Amazon's CSP can block 3rd-party images).
+  function fetchChart(asin, tp, w, h, legend, cb) {
+    const key = 'chart_' + asin + '_' + tp + '_' + w;
     const cached = GM_getValue(key, null);
-    if (cached && Date.now() - cached.t < CACHE_MS) { img.src = cached.u; return; }
+    if (cached && Date.now() - cached.t < CACHE_MS) { cb(cached.u); return; }
     GM_xmlhttpRequest({
       method: 'GET',
       responseType: 'arraybuffer',
       timeout: 20000,
-      url: 'https://charts.camelcamelcamel.com/us/' + asin + '/amazon-new.png?force=1&zero=0&w=600&h=260&desired=false&legend=0&ilt=1&tp=1y&fo=0&lang=en',
+      url: 'https://charts.camelcamelcamel.com/us/' + asin + '/amazon-new.png?force=1&zero=0&w=' + w + '&h=' + h + '&desired=false&legend=' + legend + '&ilt=1&tp=' + tp + '&fo=0&lang=en',
       onload: (r) => {
-        if (r.status !== 200 || !r.response) { img.replaceWith(Object.assign(document.createElement('small'), { textContent: '1-year chart unavailable' })); return; }
+        if (r.status !== 200 || !r.response) return cb(null);
         const bytes = new Uint8Array(r.response);
         let bin = '';
         for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
         const u = 'data:image/png;base64,' + btoa(bin);
         try { GM_setValue(key, { t: Date.now(), u }); } catch (e) { /* cache is optional */ }
-        img.src = u;
+        cb(u);
       },
-      onerror: () => img.replaceWith(Object.assign(document.createElement('small'), { textContent: '1-year chart unavailable' })),
-      ontimeout: () => img.replaceWith(Object.assign(document.createElement('small'), { textContent: '1-year chart unavailable' })),
+      onerror: () => cb(null),
+      ontimeout: () => cb(null),
     });
+  }
+
+  function loadChart(asin, img) {
+    fetchChart(asin, '1y', 600, 260, 0, (u) => {
+      if (u) img.src = u;
+      else img.replaceWith(Object.assign(document.createElement('small'), { textContent: '1-year chart unavailable' }));
+    });
+    img.style.cursor = 'zoom-in';
+    img.title = 'Click to enlarge';
+    img.addEventListener('click', () => openChart(asin));
+  }
+
+  // Full-size viewer with period buttons. Click outside the chart or press Esc to close.
+  function openChart(asin) {
+    document.getElementById('adh-overlay')?.remove();
+    const ov = document.createElement('div');
+    ov.id = 'adh-overlay';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.75);display:flex;align-items:center;justify-content:center;font:14px Arial,sans-serif;';
+    const card = document.createElement('div');
+    card.style.cssText = 'background:#fff;border-radius:8px;padding:12px;max-width:96vw;max-height:94vh;overflow:auto;text-align:center;';
+    const bar = document.createElement('div');
+    bar.style.cssText = 'margin-bottom:8px;';
+    const img = document.createElement('img');
+    img.style.cssText = 'display:block;max-width:100%;height:auto;margin:0 auto;min-height:120px;';
+    const msg = document.createElement('div');
+    msg.style.cssText = 'color:#565959;margin-top:6px;font-size:12px;';
+    msg.textContent = 'Click outside or press Esc to close';
+    const periods = [['1m', '1 month'], ['3m', '3 months'], ['6m', '6 months'], ['1y', '1 year'], ['all', 'All time']];
+    const btns = {};
+    const show = (tp) => {
+      Object.entries(btns).forEach(([k, b]) => { b.style.background = k === tp ? '#ffd814' : '#f0f2f2'; });
+      img.removeAttribute('src');
+      img.alt = 'Loading...';
+      fetchChart(asin, tp, 1100, 520, 1, (u) => { if (u) img.src = u; else img.alt = 'Chart unavailable'; });
+    };
+    periods.forEach(([tp, label]) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.style.cssText = 'margin:0 3px;padding:5px 10px;border:1px solid #888;border-radius:6px;cursor:pointer;color:#0f1111;';
+      b.addEventListener('click', (e) => { e.stopPropagation(); show(tp); });
+      btns[tp] = b;
+      bar.appendChild(b);
+    });
+    card.append(bar, img, msg);
+    ov.appendChild(card);
+    const close = () => { ov.remove(); document.removeEventListener('keydown', onKey, true); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    ov.addEventListener('click', (e) => { if (e.target === ov) close(); });
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(ov);
+    show('1y');
   }
 
   let lastBox = null;
@@ -210,7 +261,7 @@
       if (v && v.high && v.high.price) h += ' &middot; highest <b>' + fmt(v.high.price) + '</b>' + (v.high.date ? ' (' + v.high.date + ')' : '');
       h += ' &middot; ' + link;
       h += '<div style="margin-top:4px;color:#565959">Amazon 30-day low: ' + (amazon30DayLow() ? '<b style="color:#1a7f37">yes, today\'s price is the 30-day low</b>' : 'not flagged (today\'s price is not the 30-day low)') + '</div>';
-      h += '<div style="margin-top:6px"><div style="color:#565959;font-size:12px">Last year (CamelCamelCamel)</div><img alt="1-year price history" style="display:block;width:100%;max-width:400px;height:auto;margin-top:2px"></div>';
+      h += '<div style="margin-top:6px"><div style="color:#565959;font-size:12px">Last year (CamelCamelCamel) &middot; click to enlarge</div><img alt="1-year price history" style="display:block;width:100%;max-width:400px;height:auto;margin-top:2px"></div>';
       box.innerHTML = h;
       const img = box.querySelector('img');
       if (img) loadChart(asin, img);
