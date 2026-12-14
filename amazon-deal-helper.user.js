@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Amazon Deal Helper
 // @namespace    https://github.com/4scienceherm
-// @version      1.1.0
-// @description  On Amazon product pages, shows CamelCamelCamel lowest/highest price next to the price with a verdict (same data the Camelizer extension uses). On search pages, hides Sponsored results.
+// @version      1.3.0
+// @description  Adds per-each / per-ounce unit prices where Amazon has none. On Amazon product pages, shows CamelCamelCamel lowest/highest price next to the price with a verdict (same data the Camelizer extension uses). On search pages, hides Sponsored results.
 // @author       Hermes
 // @match        *://www.amazon.com/*
 // @grant        GM_xmlhttpRequest
@@ -11,6 +11,7 @@
 // @grant        GM_registerMenuCommand
 // @connect      izer.camelcamelcamel.com
 // @connect      camelcamelcamel.com
+// @connect      charts.camelcamelcamel.com
 // @run-at       document-idle
 // @updateURL    https://raw.githubusercontent.com/4scienceherm/userscripts/main/amazon-deal-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/4scienceherm/userscripts/main/amazon-deal-helper.user.js
@@ -133,6 +134,38 @@
     return { low, high: series.high, avg: null, label, color, pctAbove };
   }
 
+  // Amazon's own "30-day low price" badge: Amazon shows it only when the current price IS the 30-day low.
+  function amazon30DayLow() {
+    const area = document.querySelector('#corePriceDisplay_desktop_feature_div, #corePrice_feature_div, #apex_desktop, #centerCol');
+    const scope = area ? (area.closest('#centerCol') || area.parentElement || area) : document.body;
+    const t = (scope.innerText || '').slice(0, 4000);
+    return /30-day low price|lowest price in (the )?(last )?30 days|lowest price in 30 days/i.test(t);
+  }
+
+  // 1-year chart, fetched through the userscript manager and embedded as a data URL (Amazon's CSP can block 3rd-party images).
+  function loadChart(asin, img) {
+    const key = 'chart1y_' + asin;
+    const cached = GM_getValue(key, null);
+    if (cached && Date.now() - cached.t < CACHE_MS) { img.src = cached.u; return; }
+    GM_xmlhttpRequest({
+      method: 'GET',
+      responseType: 'arraybuffer',
+      timeout: 20000,
+      url: 'https://charts.camelcamelcamel.com/us/' + asin + '/amazon-new.png?force=1&zero=0&w=600&h=260&desired=false&legend=0&ilt=1&tp=1y&fo=0&lang=en',
+      onload: (r) => {
+        if (r.status !== 200 || !r.response) { img.replaceWith(Object.assign(document.createElement('small'), { textContent: '1-year chart unavailable' })); return; }
+        const bytes = new Uint8Array(r.response);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        const u = 'data:image/png;base64,' + btoa(bin);
+        try { GM_setValue(key, { t: Date.now(), u }); } catch (e) { /* cache is optional */ }
+        img.src = u;
+      },
+      onerror: () => img.replaceWith(Object.assign(document.createElement('small'), { textContent: '1-year chart unavailable' })),
+      ontimeout: () => img.replaceWith(Object.assign(document.createElement('small'), { textContent: '1-year chart unavailable' })),
+    });
+  }
+
   let lastBox = null;
   function place(box) {
     document.getElementById('adh-badge')?.remove();
@@ -176,7 +209,11 @@
       h += 'Lowest ever <b>' + fmt(low.price) + '</b>' + (low.date ? ' (' + low.date + ')' : '');
       if (v && v.high && v.high.price) h += ' &middot; highest <b>' + fmt(v.high.price) + '</b>' + (v.high.date ? ' (' + v.high.date + ')' : '');
       h += ' &middot; ' + link;
+      h += '<div style="margin-top:4px;color:#565959">Amazon 30-day low: ' + (amazon30DayLow() ? '<b style="color:#1a7f37">yes, today\'s price is the 30-day low</b>' : 'not flagged (today\'s price is not the 30-day low)') + '</div>';
+      h += '<div style="margin-top:6px"><div style="color:#565959;font-size:12px">Last year (CamelCamelCamel)</div><img alt="1-year price history" style="display:block;width:100%;max-width:400px;height:auto;margin-top:2px"></div>';
       box.innerHTML = h;
+      const img = box.querySelector('img');
+      if (img) loadChart(asin, img);
     }
     place(box);
   }
@@ -197,12 +234,96 @@
     }
   }
 
+  // ---------- unit prices (per each / per ounce) where Amazon shows none ----------
+  const OZ = { oz: 1, ounce: 1, ounces: 1, 'fl oz': 1, 'fl. oz': 1, 'fluid ounce': 1, 'fluid ounces': 1, lb: 16, lbs: 16, pound: 16, pounds: 16,
+               g: 0.035274, gram: 0.035274, grams: 0.035274, kg: 35.274, kilogram: 35.274, kilograms: 35.274,
+               ml: 0.033814, milliliter: 0.033814, milliliters: 0.033814, l: 33.814, liter: 33.814, liters: 33.814, litre: 33.814, litres: 33.814 };
+  const AMAZON_UNIT_RE = /\/\s*(ounce|fl\.? ?oz|count|each|item|piece|pound|lb|gram|liter|ml|unit|sheet|pack|bag|ct)\b/i;
+
+  // Returns { count, oz } estimated from a title, or null. oz is TOTAL ounces (size each x count) when known.
+  function parseSize(title) {
+    const t = String(title || '').replace(/,/g, '').replace(/\u00a0/g, ' ');
+    let count = null;
+    let m = t.match(/\b(?:pack|case|box|set|bundle)\s+of\s+(\d{1,3})\b/i) || t.match(/\b(\d{1,3})\s*[- ]?\s*(?:pack|pk|count|ct|pcs|pieces?|piece|bottles?|cans?|bars?|rolls?|pods?|capsules?|packets?|sachets?|pairs?)\b/i);
+    if (m) count = parseInt(m[1], 10);
+    if (count != null && (count < 1 || count > 500)) count = null;
+    let eachOz = null, totalOz = null;
+    const re = /(\d+(?:\.\d+)?)\s*(fl\.? ?oz|fluid ounces?|ounces?|oz|lbs?|pounds?|kg|kilograms?|grams?|g|ml|milliliters?|liters?|litres?|l)\b/gi;
+    let x, best = null;
+    while ((x = re.exec(t))) {
+      const unit = x[2].toLowerCase().replace(/\s+/g, ' ');
+      const f = OZ[unit] || OZ[unit.replace('.', '')];
+      if (!f) continue;
+      const v = parseFloat(x[1]) * f;
+      if (v > 0 && (best == null || v > best)) best = v; // largest stated size is usually the one that matters
+    }
+    if (best != null) eachOz = best;
+    if (eachOz != null) totalOz = count && count > 1 ? eachOz * count : eachOz;
+    if (count == null && eachOz == null) return null;
+    return { count, oz: totalOz, eachOz };
+  }
+
+  function unitHtml(price, info) {
+    if (!price || !info) return null;
+    const parts = [];
+    if (info.count && info.count > 1) parts.push('$' + (price / info.count).toFixed(2) + ' each');
+    if (info.oz) {
+      const per = price / info.oz;
+      parts.push('$' + (per >= 0.1 ? per.toFixed(2) : per.toFixed(3)) + '/oz');
+    }
+    return parts.length ? parts.join(' · ') : null;
+  }
+
+  function addUnitToSearchResults() {
+    document.querySelectorAll('div[data-component-type="s-search-result"]').forEach((el) => {
+      if (el.dataset.adhUnit) return;
+      el.dataset.adhUnit = '1';
+      if (el.style.display === 'none') return;
+      const txt = el.innerText || '';
+      if (AMAZON_UNIT_RE.test(txt) && /\(\s*\$[\d.]+\s*\//.test(txt)) return; // Amazon already shows a unit price
+      const title = (el.querySelector('h2') || {}).innerText || '';
+      const priceEl = el.querySelector('.a-price:not(.a-text-price) .a-offscreen');
+      const price = priceEl ? money(priceEl.textContent) : null;
+      const html = unitHtml(price, parseSize(title));
+      if (!html) return;
+      const span = document.createElement('div');
+      span.className = 'adh-unit';
+      span.title = 'Estimated from the product title by Amazon Deal Helper';
+      span.style.cssText = 'font:12px Arial,sans-serif;color:#565959;margin-top:2px;';
+      span.textContent = '~' + html;
+      const anchor = priceEl.closest('.a-price').parentElement;
+      anchor.appendChild(span);
+    });
+  }
+
+  function addUnitToProductPage() {
+    if (document.getElementById('adh-unit-line')) return;
+    const area = document.querySelector('#corePriceDisplay_desktop_feature_div, #corePrice_feature_div, #apex_desktop');
+    if (!area) return;
+    const txt = area.innerText || '';
+    if (AMAZON_UNIT_RE.test(txt) && /\(\s*\$[\d.]+\s*\//.test(txt)) return;
+    const title = (document.getElementById('productTitle') || {}).textContent || document.title;
+    const price = currentPrice();
+    const html = unitHtml(price, parseSize(title));
+    if (!html) return;
+    const d = document.createElement('div');
+    d.id = 'adh-unit-line';
+    d.title = 'Estimated from the product title by Amazon Deal Helper';
+    d.style.cssText = 'font:13px Arial,sans-serif;color:#565959;margin:2px 0;';
+    d.textContent = '~' + html + ' (estimated from title)';
+    area.insertAdjacentElement('afterend', d);
+  }
+
   // ---------- run ----------
   const isProduct = /\/(dp|gp\/product|gp\/aw\/d)\/[A-Z0-9]{10}/.test(location.pathname);
   if (isProduct) product();
   hideSponsoredResults();
+  addUnitToSearchResults();
+  if (isProduct) addUnitToProductPage();
   new MutationObserver(() => {
     hideSponsoredResults();
+    addUnitToSearchResults();
+    if (isProduct) addUnitToProductPage();
     if (isProduct && lastBox && !document.getElementById('adh-badge')) place(lastBox);
   }).observe(document.body, { childList: true, subtree: true });
 })();
