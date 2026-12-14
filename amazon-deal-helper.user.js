@@ -1,14 +1,15 @@
 // ==UserScript==
 // @name         Amazon Deal Helper
 // @namespace    https://github.com/4scienceherm
-// @version      1.0.2
-// @description  On Amazon product pages, shows CamelCamelCamel lowest/average price next to the price with a verdict. On search pages, hides Sponsored results.
+// @version      1.1.0
+// @description  On Amazon product pages, shows CamelCamelCamel lowest/highest price next to the price with a verdict (same data the Camelizer extension uses). On search pages, hides Sponsored results.
 // @author       Hermes
 // @match        *://www.amazon.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+// @connect      izer.camelcamelcamel.com
 // @connect      camelcamelcamel.com
 // @run-at       document-idle
 // @updateURL    https://raw.githubusercontent.com/4scienceherm/userscripts/main/amazon-deal-helper.user.js
@@ -72,37 +73,40 @@
     return null;
   }
 
-  // Parse the CamelCamelCamel price table: rows for Amazon / 3rd Party New (Used is ignored).
-  function parseCamel(html) {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
+  // Same JSON endpoint the Camelizer extension uses. Prices are in cents.
+  function parseCamel(txt) {
+    const j = JSON.parse(txt);
+    if (!j || !j.asin) return null;
     const out = {};
-    doc.querySelectorAll('tr.pt').forEach((tr) => {
-      const type = tr.getAttribute('data-field');
-      if (type !== 'amazon' && type !== 'new') return;
-      const td = tr.querySelectorAll('td');
-      if (td.length < 5) return;
-      const cell = (i) => {
-        const small = td[i].querySelector('small');
-        return { price: money(td[i].textContent), date: small ? small.textContent.replace(/[()]/g, '').trim() : '' };
+    const map = { amazon: 'price_amazon', new: 'price_new' };
+    for (const [k, f] of Object.entries(map)) {
+      const lo = j.lowest_pricing && j.lowest_pricing[f];
+      const hi = j.highest_pricing && j.highest_pricing[f];
+      if (!lo) continue;
+      out[k] = {
+        low: { price: lo.price / 100, date: lo.created_at || '' },
+        high: { price: hi ? hi.price / 100 : null, date: hi ? hi.created_at || '' : '' },
+        current: j.prices && j.prices[f] ? j.prices[f] / 100 : null,
+        avg: null,
       };
-      out[type] = { low: cell(1), high: cell(2), current: cell(3).price, avg: money(td[4].textContent) };
-    });
+    }
     return out;
   }
 
   function fetchCamel(asin) {
-    const key = 'camel_' + asin;
+    const key = 'camel2_' + asin;
     const cached = GM_getValue(key, null);
     if (cached && Date.now() - cached.t < CACHE_MS) return Promise.resolve(cached.d);
     return new Promise((resolve) => {
       GM_xmlhttpRequest({
         method: 'GET',
-        url: 'https://camelcamelcamel.com/product/' + asin,
+        url: 'https://izer.camelcamelcamel.com/chromelizer/' + asin + '?locale=US&ver=5&url=' + encodeURIComponent(location.origin + '/dp/' + asin),
         timeout: 20000,
         onload: (r) => {
           if (r.status !== 200) return resolve(null);
-          const d = parseCamel(r.responseText);
-          if (!((d.amazon && d.amazon.low.price) || (d.new && d.new.low.price))) return resolve({ empty: true });
+          let d;
+          try { d = parseCamel(r.responseText); } catch (e) { return resolve(null); }
+          if (!d || (!d.amazon && !d.new)) return resolve({ empty: true });
           GM_setValue(key, { t: Date.now(), d });
           resolve(d);
         },
@@ -113,19 +117,20 @@
   }
 
   function verdict(price, d) {
-    // Compare against the best (lowest) new-condition history across Amazon and 3rd party new.
-    const lows = [d.amazon, d.new].filter((x) => x && x.low.price).map((x) => x.low);
-    const avgs = [d.amazon, d.new].filter((x) => x && x.avg).map((x) => x.avg);
-    if (!lows.length) return null;
-    const low = lows.reduce((a, b) => (a.price <= b.price ? a : b));
-    const avg = avgs.length ? avgs.reduce((a, b) => a + b, 0) / avgs.length : null;
-    let label, color;
+    // Use whichever new-condition series (Amazon or 3rd-party new) has data; prefer Amazon.
+    const series = d.amazon || d.new;
+    if (!series || !series.low.price) return null;
+    const low = series.low, hi = series.high.price;
     const pctAbove = (price / low.price - 1) * 100;
+    let label, color;
     if (price <= low.price * 1.02) { label = 'At or near the lowest price ever'; color = '#1a7f37'; }
-    else if (avg && price <= avg * 0.95) { label = 'Below average'; color = '#4c8c2b'; }
-    else if (avg && price <= avg * 1.05) { label = 'About average'; color = '#9a6700'; }
-    else { label = 'Above average'; color = '#b42318'; }
-    return { low, avg, label, color, pctAbove };
+    else if (hi && hi > low.price) {
+      const pos = (price - low.price) / (hi - low.price);
+      if (pos <= 0.25) { label = 'Low end of its price range'; color = '#4c8c2b'; }
+      else if (pos <= 0.6) { label = 'Middle of its price range'; color = '#9a6700'; }
+      else { label = 'High end of its price range'; color = '#b42318'; }
+    } else { label = 'Above its lowest price'; color = '#9a6700'; }
+    return { low, high: series.high, avg: null, label, color, pctAbove };
   }
 
   let lastBox = null;
@@ -169,7 +174,7 @@
       if (v) h += '<b style="color:' + v.color + '">' + v.label + '</b>' + (v.pctAbove > 2 ? ' (' + v.pctAbove.toFixed(0) + '% above the low)' : '') + '<br>';
       if (!low) { box.innerHTML = 'Deal Helper: no price history yet (' + link + ')'; place(box); return; }
       h += 'Lowest ever <b>' + fmt(low.price) + '</b>' + (low.date ? ' (' + low.date + ')' : '');
-      if (avg) h += ' &middot; average <b>' + fmt(avg) + '</b>';
+      if (v && v.high && v.high.price) h += ' &middot; highest <b>' + fmt(v.high.price) + '</b>' + (v.high.date ? ' (' + v.high.date + ')' : '');
       h += ' &middot; ' + link;
       box.innerHTML = h;
     }
