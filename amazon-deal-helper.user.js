@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amazon Deal Helper
 // @namespace    https://github.com/4scienceherm
-// @version      1.0.1
+// @version      1.0.2
 // @description  On Amazon product pages, shows CamelCamelCamel lowest/average price next to the price with a verdict. On search pages, hides Sponsored results.
 // @author       Hermes
 // @match        *://www.amazon.com/*
@@ -23,7 +23,7 @@
     const m = String(s || '').replace(/,/g, '').match(/\$\s*([0-9]+(?:\.[0-9]{1,2})?)/);
     return m ? parseFloat(m[1]) : null;
   };
-  const fmt = (n) => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmt = (n) => (n == null ? 'n/a' : '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 
   // ---------- settings ----------
   let hideSponsored = GM_getValue('hideSponsored', true);
@@ -102,7 +102,7 @@
         onload: (r) => {
           if (r.status !== 200) return resolve(null);
           const d = parseCamel(r.responseText);
-          if (!d.amazon && !d.new) return resolve(null);
+          if (!((d.amazon && d.amazon.low.price) || (d.new && d.new.low.price))) return resolve({ empty: true });
           GM_setValue(key, { t: Date.now(), d });
           resolve(d);
         },
@@ -158,13 +158,16 @@
     const box = baseBox('#888');
     if (!d) {
       box.innerHTML = 'Deal Helper: CamelCamelCamel did not answer (' + link + ')';
+    } else if (d.empty) {
+      box.innerHTML = 'Deal Helper: CamelCamelCamel has no price history for this item yet (' + link + ')';
     } else {
       const v = price ? verdict(price, d) : null;
-      const low = v ? v.low : [d.amazon, d.new].filter(Boolean).map((x) => x.low).sort((a, b) => a.price - b.price)[0];
+      const low = v ? v.low : [d.amazon, d.new].filter((x) => x && x.low.price).map((x) => x.low).sort((a, b) => a.price - b.price)[0];
       const avg = v ? v.avg : null;
       box.style.borderLeftColor = v ? v.color : '#888';
       let h = '';
       if (v) h += '<b style="color:' + v.color + '">' + v.label + '</b>' + (v.pctAbove > 2 ? ' (' + v.pctAbove.toFixed(0) + '% above the low)' : '') + '<br>';
+      if (!low) { box.innerHTML = 'Deal Helper: no price history yet (' + link + ')'; place(box); return; }
       h += 'Lowest ever <b>' + fmt(low.price) + '</b>' + (low.date ? ' (' + low.date + ')' : '');
       if (avg) h += ' &middot; average <b>' + fmt(avg) + '</b>';
       h += ' &middot; ' + link;
