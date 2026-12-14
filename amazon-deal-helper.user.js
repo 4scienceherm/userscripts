@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amazon Deal Helper
 // @namespace    https://github.com/4scienceherm
-// @version      1.0.0
+// @version      1.0.1
 // @description  On Amazon product pages, shows CamelCamelCamel lowest/average price next to the price with a verdict. On search pages, hides Sponsored results.
 // @author       Hermes
 // @match        *://www.amazon.com/*
@@ -128,15 +128,36 @@
     return { low, avg, label, color, pctAbove };
   }
 
-  function render(asin, price, d) {
+  let lastBox = null;
+  function place(box) {
     document.getElementById('adh-badge')?.remove();
-    const box = document.createElement('div');
     box.id = 'adh-badge';
-    box.style.cssText = 'margin:8px 0;padding:8px 10px;border:1px solid #d5d9d9;border-left-width:5px;border-radius:6px;font:13px/1.4 Arial,sans-serif;background:#fff;color:#0f1111;max-width:420px;';
+    const anchor =
+      document.querySelector('#corePriceDisplay_desktop_feature_div') ||
+      document.querySelector('#corePrice_feature_div') ||
+      document.querySelector('#apex_desktop') ||
+      document.querySelector('#buybox') ||
+      document.querySelector('#centerCol');
+    if (anchor) { box.style.position = ''; anchor.insertAdjacentElement('afterend', box); }
+    else { box.style.cssText += 'position:fixed;left:12px;bottom:12px;z-index:99999;'; document.body.appendChild(box); }
+    lastBox = box;
+  }
+  function baseBox(color) {
+    const box = document.createElement('div');
+    box.style.cssText = 'margin:8px 0;padding:8px 10px;border:1px solid #d5d9d9;border-left:5px solid ' + color + ';border-radius:6px;font:13px/1.4 Arial,sans-serif;background:#fff;color:#0f1111;max-width:420px;';
+    return box;
+  }
+  function status(text, color) {
+    const box = baseBox(color || '#888');
+    box.textContent = text;
+    place(box);
+  }
+
+  function render(asin, price, d) {
     const link = '<a href="https://camelcamelcamel.com/product/' + asin + '" target="_blank" rel="noopener" style="color:#007185">price history</a>';
+    const box = baseBox('#888');
     if (!d) {
-      box.style.borderLeftColor = '#888';
-      box.innerHTML = 'Price history unavailable (' + link + ')';
+      box.innerHTML = 'Deal Helper: CamelCamelCamel did not answer (' + link + ')';
     } else {
       const v = price ? verdict(price, d) : null;
       const low = v ? v.low : [d.amazon, d.new].filter(Boolean).map((x) => x.low).sort((a, b) => a.price - b.price)[0];
@@ -149,27 +170,31 @@
       h += ' &middot; ' + link;
       box.innerHTML = h;
     }
-    const anchor =
-      document.querySelector('#corePriceDisplay_desktop_feature_div') ||
-      document.querySelector('#corePrice_feature_div') ||
-      document.querySelector('#apex_desktop') ||
-      document.querySelector('#buybox');
-    if (anchor) anchor.insertAdjacentElement('afterend', box);
-    else { box.style.cssText += 'position:fixed;left:12px;bottom:12px;z-index:99999;'; document.body.appendChild(box); }
+    place(box);
   }
 
   async function product() {
-    const asin = getAsin();
-    if (!asin) return;
-    let price = currentPrice();
-    const d = await fetchCamel(asin);
-    if (!price) price = currentPrice();
-    render(asin, price, d);
+    try {
+      const asin = getAsin();
+      if (!asin) { console.log('[Deal Helper] no ASIN found'); return; }
+      status('Deal Helper: checking price history for ' + asin + '...');
+      let price = currentPrice();
+      const d = await fetchCamel(asin);
+      if (!price) price = currentPrice();
+      console.log('[Deal Helper]', asin, 'price', price, 'camel', d);
+      render(asin, price, d);
+    } catch (e) {
+      console.error('[Deal Helper] error', e);
+      status('Deal Helper error: ' + (e && e.message ? e.message : e), '#b42318');
+    }
   }
 
   // ---------- run ----------
   const isProduct = /\/(dp|gp\/product|gp\/aw\/d)\/[A-Z0-9]{10}/.test(location.pathname);
   if (isProduct) product();
   hideSponsoredResults();
-  new MutationObserver(() => hideSponsoredResults()).observe(document.body, { childList: true, subtree: true });
+  new MutationObserver(() => {
+    hideSponsoredResults();
+    if (isProduct && lastBox && !document.getElementById('adh-badge')) place(lastBox);
+  }).observe(document.body, { childList: true, subtree: true });
 })();
