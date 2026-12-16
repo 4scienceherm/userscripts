@@ -12,3 +12,5 @@ Personal userscripts. Install with Violentmonkey, Tampermonkey or Greasemonkey b
   https://raw.githubusercontent.com/4scienceherm/userscripts/main/skip-shortlinks-lite.user.js
 - **Amazon Deal Helper:** adds per-each and per-ounce unit prices, shows the CamelCamelCamel lowest/highest price with a verdict on product pages, and hides Sponsored search results.
   https://raw.githubusercontent.com/4scienceherm/userscripts/main/amazon-deal-helper.user.js
+- **Deals Watch:** adds a button on Amazon product pages that puts the item on your watch list at deals.crandall.cc (works only on the home network or Tailscale); it shows whether the item is already watched, with its tracked price, and lets you remove it.
+  https://raw.githubusercontent.com/4scienceherm/userscripts/main/deals-watch.user.js
