@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Magnet to TorBox
 // @namespace    https://github.com/4scienceherm
-// @version      1.1.0
-// @description  Adds a TB button next to every magnet link that sends it to the TorBox download client (RDTClient) at torbox.crandall.cc
+// @version      1.2.0
+// @description  Adds a TB button next to every magnet link that adds it to your TorBox account only, or sends it to the download client (RDTClient) at torbox.crandall.cc
 // @author       Hermes
 // @license      MIT
 // @match        *://*/*
@@ -12,6 +12,7 @@
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // @connect      torbox.crandall.cc
+// @connect      api.torbox.app
 // @connect      10.10.10.4
 // @run-at       document-end
 // @updateURL    https://raw.githubusercontent.com/4scienceherm/userscripts/main/magnet-to-torbox.user.js
@@ -22,6 +23,8 @@
     'use strict';
 
     // Talks to RDTClient's qBittorrent-compatible API (the same one Sonarr/Radarr use).
+    // "TorBox only" goes straight to api.torbox.app, so the download client never sees it.
+    // Its API key is asked for once and kept only in your browser's script storage.
     // No password is stored in this script. If RDTClient login is ever turned on,
     // use the menu command "TorBox: set login" and it is kept only in your browser's script storage.
     const DEFAULT_BASE = 'https://torbox.crandall.cc';
@@ -139,6 +142,48 @@
         document.querySelectorAll('.tb-menu').forEach((m) => m.remove());
     }
 
+    function askKey() {
+        const k = prompt('TorBox API key (from torbox.app, Settings). Blank to clear:', '');
+        if (k !== null) GM_setValue('apiKey', k.trim());
+        return GM_getValue('apiKey', '');
+    }
+
+    function createInCloud(magnet, key) {
+        const form = new FormData();
+        form.append('magnet', magnet);
+        return new Promise((resolve, reject) => {
+            GM_xmlhttpRequest({
+                method: 'POST',
+                url: 'https://api.torbox.app/v1/api/torrents/createtorrent',
+                headers: { Authorization: `Bearer ${key}` },
+                data: form,
+                timeout: 30000,
+                onload: (r) => {
+                    let res = {};
+                    try { res = JSON.parse(r.responseText); } catch (_) { /* not JSON */ }
+                    if (r.status >= 200 && r.status < 300 && res.success) resolve(res.detail);
+                    else reject(new Error(res.detail || `TorBox HTTP ${r.status}`));
+                },
+                onerror: () => reject(new Error('Could not reach api.torbox.app')),
+                ontimeout: () => reject(new Error('TorBox timed out')),
+            });
+        });
+    }
+
+    async function sendCloud(btn, magnet) {
+        const key = GM_getValue('apiKey', '') || askKey();
+        if (!key) return;
+        setState(btn, 'busy');
+        try {
+            const detail = await createInCloud(magnet, key);
+            setState(btn, 'added');
+            toast(detail || 'Added to TorBox', true);
+        } catch (e) {
+            setState(btn, 'default');
+            toast(e.message, false);
+        }
+    }
+
     async function send(btn, magnet, category) {
         setState(btn, 'busy');
         try {
@@ -163,20 +208,24 @@
         const menu = document.createElement('div');
         menu.className = 'tb-menu';
         const r = btn.getBoundingClientRect();
-        menu.style.cssText = `position:fixed;z-index:2147483647;top:${Math.min(r.bottom + 4, window.innerHeight - 40 - cats.length * 32)}px;left:${Math.min(r.left, window.innerWidth - 170)}px;min-width:150px;padding:6px;border-radius:8px;background:#1d1d1d;box-shadow:0 8px 24px rgba(0,0,0,.45);font:13px sans-serif;`;
+        menu.style.cssText = `position:fixed;z-index:2147483647;top:${Math.min(r.bottom + 4, window.innerHeight - 40 - (cats.length + 1) * 32)}px;left:${Math.min(r.left, window.innerWidth - 230)}px;min-width:210px;padding:6px;border-radius:8px;background:#1d1d1d;box-shadow:0 8px 24px rgba(0,0,0,.45);font:13px sans-serif;`;
         const title = document.createElement('div');
-        title.textContent = ['added', 'exists'].includes(btn.dataset.state) ? 'Add again as:' : 'Send to TorBox as:';
+        title.textContent = ['added', 'exists'].includes(btn.dataset.state) ? 'Add again:' : 'Send to TorBox:';
         title.style.cssText = 'padding:4px 8px;color:#94a3b8;font-size:11px';
         menu.appendChild(title);
-        const last = cfg.lastCat();
-        [...cats].sort((a, b) => (a === last ? -1 : b === last ? 1 : 0)).forEach((c) => {
+        const addItem = (label, action) => {
             const item = document.createElement('div');
-            item.textContent = c;
-            item.style.cssText = 'padding:7px 10px;border-radius:5px;color:#fff;cursor:pointer;text-transform:capitalize';
+            item.textContent = label;
+            item.style.cssText = 'padding:7px 10px;border-radius:5px;color:#fff;cursor:pointer';
             item.onmouseenter = () => (item.style.background = '#334155');
             item.onmouseleave = () => (item.style.background = '');
-            item.onclick = (ev) => { ev.preventDefault(); ev.stopPropagation(); closeMenus(); send(btn, magnet, c); };
+            item.onclick = (ev) => { ev.preventDefault(); ev.stopPropagation(); closeMenus(); action(); };
             menu.appendChild(item);
+        };
+        addItem('TorBox only (no download)', () => sendCloud(btn, magnet));
+        const last = cfg.lastCat();
+        [...cats].sort((a, b) => (a === last ? -1 : b === last ? 1 : 0)).forEach((c) => {
+            addItem(`Download to server: ${c}`, () => send(btn, magnet, c));
         });
         document.body.appendChild(menu);
         setTimeout(() => document.addEventListener('click', closeMenus, { once: true }), 0);
@@ -216,6 +265,7 @@
         return () => { clearTimeout(t); t = setTimeout(fn, ms); };
     }
 
+    GM_registerMenuCommand('TorBox: set API key (for TorBox only)', askKey);
     GM_registerMenuCommand('TorBox: set address', () => {
         const v = prompt('TorBox client address:', cfg.base());
         if (v) { GM_setValue('baseUrl', v.trim()); loggedIn = false; categories = null; location.reload(); }
