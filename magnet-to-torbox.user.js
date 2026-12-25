@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Magnet to TorBox
 // @namespace    https://github.com/4scienceherm
-// @version      1.0.0
+// @version      1.1.0
 // @description  Adds a TB button next to every magnet link that sends it to the TorBox download client (RDTClient) at torbox.crandall.cc
 // @author       Hermes
 // @license      MIT
@@ -68,14 +68,33 @@
         if (!m) return null;
         const h = m[1].trim();
         if (/^[A-Fa-f0-9]{40}$/.test(h)) return h.toLowerCase();
-        return h.toUpperCase(); // base32; left as-is, only used for the duplicate check when it is hex
+        if (!/^[A-Za-z2-7]{32}$/.test(h)) return h.toLowerCase();
+        // base32 -> hex, which is how the client lists it
+        const bits = [...h.toUpperCase()].map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
+        return bits.match(/.{4}/g).map((n) => parseInt(n, 2).toString(16)).join('');
+    }
+
+    async function listHashes() {
+        const list = JSON.parse(await request('GET', '/api/v2/torrents/info'));
+        return new Set(list.map((t) => String(t.hash || '').toLowerCase()));
+    }
+
+    // The client silently ignores a magnet it still lists, so drop that entry first.
+    // Downloaded files are kept (deleteFiles=false).
+    async function removeIfListed(hash) {
+        if (!hash || !(await listHashes()).has(hash)) return false;
+        await request('POST', '/api/v2/torrents/delete', { hashes: hash, deleteFiles: 'false' });
+        for (let i = 0; i < 10; i++) {
+            if (!(await listHashes()).has(hash)) return true;
+            await new Promise((r) => setTimeout(r, 1000));
+        }
+        throw new Error('The old entry is still listed. Remove it in the TorBox client, then try again');
     }
 
     async function loadExisting() {
         try {
             await ensureLogin();
-            const list = JSON.parse(await request('GET', '/api/v2/torrents/info'));
-            existing = new Set(list.map((t) => String(t.hash || '').toLowerCase()));
+            existing = await listHashes();
             for (const [hash, btns] of buttons) if (existing.has(hash)) btns.forEach((b) => setState(b, 'exists'));
         } catch (e) {
             console.debug('[Magnet to TorBox] could not load existing torrents:', e.message);
@@ -106,8 +125,8 @@
         const s = {
             default: ['TB', '#0ea5e9', 'pointer', 'Send to TorBox'],
             busy: ['…', '#64748b', 'wait', 'Sending…'],
-            added: ['✓', '#22c55e', 'default', 'Sent to TorBox'],
-            exists: ['✓', '#22c55e', 'default', 'Already in TorBox'],
+            added: ['✓', '#22c55e', 'pointer', 'Sent to TorBox. Click to add again'],
+            exists: ['✓', '#22c55e', 'pointer', 'Already in TorBox. Click to add again'],
         }[state];
         btn.textContent = s[0];
         btn.style.background = s[1];
@@ -124,13 +143,14 @@
         setState(btn, 'busy');
         try {
             await ensureLogin();
+            const h = magnetHash(magnet);
+            const replaced = await removeIfListed(h);
             const res = await request('POST', '/api/v2/torrents/add', { urls: magnet, category });
             if (/fail/i.test(res)) throw new Error('TorBox client rejected the magnet');
             GM_setValue('lastCategory', category);
-            const h = magnetHash(magnet);
             if (h) existing.add(h);
             setState(btn, 'added');
-            toast(`Sent to TorBox (${category})`, true);
+            toast(`${replaced ? 'Added again' : 'Sent'} to TorBox (${category})`, true);
         } catch (e) {
             setState(btn, 'default');
             toast(e.message, false);
@@ -145,7 +165,7 @@
         const r = btn.getBoundingClientRect();
         menu.style.cssText = `position:fixed;z-index:2147483647;top:${Math.min(r.bottom + 4, window.innerHeight - 40 - cats.length * 32)}px;left:${Math.min(r.left, window.innerWidth - 170)}px;min-width:150px;padding:6px;border-radius:8px;background:#1d1d1d;box-shadow:0 8px 24px rgba(0,0,0,.45);font:13px sans-serif;`;
         const title = document.createElement('div');
-        title.textContent = 'Send to TorBox as:';
+        title.textContent = ['added', 'exists'].includes(btn.dataset.state) ? 'Add again as:' : 'Send to TorBox as:';
         title.style.cssText = 'padding:4px 8px;color:#94a3b8;font-size:11px';
         menu.appendChild(title);
         const last = cfg.lastCat();
@@ -170,7 +190,7 @@
         btn.addEventListener('click', (ev) => {
             ev.preventDefault();
             ev.stopPropagation();
-            if (btn.dataset.state !== 'default') return;
+            if (btn.dataset.state === 'busy') return;
             showMenu(btn, link.href);
         });
         return btn;

@@ -4,7 +4,7 @@ Personal userscripts. Install with Violentmonkey, Tampermonkey or Greasemonkey b
 
 - **Seerr Button:** adds a button on IMDb, Letterboxd, Trakt, TMDb, Rotten Tomatoes and Series Graph pages that searches the title on our Seerr (request.crandall.cc).
   https://raw.githubusercontent.com/4scienceherm/userscripts/main/seerr-button.user.js
-- **Magnet to TorBox:** adds a TB button next to every magnet link that sends it to the TorBox download client at torbox.crandall.cc.
+- **Magnet to TorBox:** adds a TB button next to every magnet link that sends it to the TorBox download client at torbox.crandall.cc. Click a green check to add it again.
   https://raw.githubusercontent.com/4scienceherm/userscripts/main/magnet-to-torbox.user.js
 - **Always Remember Me:** ticks the "Remember me" / "Keep me signed in" box on login forms, including ones that appear late or use custom checkboxes.
   https://raw.githubusercontent.com/4scienceherm/userscripts/main/always-remember-me.user.js
